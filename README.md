@@ -115,10 +115,6 @@ The seed is fixed at 42 everywhere a seed is needed. This covers the cross-valid
 
 Only one year of crash data is used. With more years, divide each segment's crash burden by the number of years and run the same code.
 
-## Funding
-
-The U.S. Department of Transportation supported this research through the University of Nebraska-Lincoln Mid-America Transportation Center (MATC), contract number 69A3552348307. The findings and opinions are those of the authors and do not reflect the views of the sponsor.
-
 ## Contact
 
 Wissam Kontar, University of Nebraska-Lincoln, is the corresponding author. See the manuscript for contact details.
