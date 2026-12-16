@@ -19,7 +19,7 @@ The code follows the order of the paper. It is split into two scripts.
 
 **Part 2, uncertainty-aware screening (`uncertainty_screening.py`)**
 
-1. **Validation of the safety index.** R², Spearman correlation, top-decile hit rate, and a simulated noise ceiling that shows how much of the outcome a perfect model could explain from one year of crashes.
+1. **Validation of the safety index.** R², Spearman correlation, top-decile hit rate, and a simulated noise ceiling that shows how much of the outcome a perfect model could explain from one year of crashes. The optional `--compare-models` flag also reproduces the comparison of nine model specifications.
 2. **Conformal screening.** Split conformal prediction gives each prediction a 90 percent interval. The interval width is calibrated separately for each road type (the Mondrian form). A segment is Tier 1 if its whole interval is above the screening threshold, Tier 3 if it is entirely below, and Tier 2 if it crosses the threshold.
 3. **Profile of the tiers.** The tiers are checked against observed crashes, roadway characteristics and road type.
 4. **Benchmark.** The Tier 1 set is compared with the Highway Safety Manual empirical Bayes screen.
@@ -43,6 +43,7 @@ Screening uses the safety index and not the composite. Conformal prediction need
 | Table 3, learned weights and interactions | `composite_index.py` |
 | Tables 4 to 6, robustness | `composite_index.py` |
 | Section 4.2, safety metrics and noise ceiling | `uncertainty_screening.py` |
+| Table 2, model comparison | `uncertainty_screening.py --compare-models` |
 | Table 7, interval widths and tiers | `uncertainty_screening.py` |
 | Tables 8 and 9, tier profiles | `uncertainty_screening.py` |
 | Section 4.8, empirical Bayes benchmark | `uncertainty_screening.py` |
@@ -79,6 +80,12 @@ python uncertainty_screening.py
 
 `uncertainty_screening.py` reads the file written by the first script. If that file is missing, it runs Part 1 first.
 
+The model comparison in Table 2 refits nine models and is slow, so it only runs on request.
+
+```bash
+python uncertainty_screening.py --compare-models
+```
+
 ## Outputs
 
 | File | Contents |
@@ -114,6 +121,10 @@ Road types with fewer than 50 calibration segments share one network-wide interv
 The seed is fixed at 42 everywhere a seed is needed. This covers the cross-validation folds, the calibration split, the imputation forests, the SHAP sample and the bootstrap. Each script prints its tables, so every number in the paper traces back to one run. Re-run both scripts from the start after any change to the data or settings, because a partial re-run can leave old numbers in the output files.
 
 Only one year of crash data is used. With more years, divide each segment's crash burden by the number of years and run the same code.
+
+## Funding
+
+The U.S. Department of Transportation supported this research through the University of Nebraska-Lincoln Mid-America Transportation Center (MATC), contract number 69A3552348307. The findings and opinions are those of the authors and do not reflect the views of the sponsor.
 
 ## Contact
 

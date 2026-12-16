@@ -11,6 +11,7 @@ Steps
     4. Benchmark against Highway Safety Manual empirical Bayes (Section 4.8)
     5. Concentration index and the audit of the screening rule (Table 10, Figure 7)
     6. Export segment and tract tables for ArcGIS Pro
+    Optional: --compare-models reproduces the model comparison of Table 2 (slow)
 
 Input
     outputs/smvi_segments.csv written by composite_index.py (Part 1).
@@ -29,8 +30,9 @@ from scipy import stats
 from scipy.optimize import minimize_scalar
 from scipy.special import gammaln
 from scipy.stats import spearmanr
-from sklearn.ensemble import HistGradientBoostingRegressor
-from sklearn.model_selection import train_test_split
+from sklearn.ensemble import (HistGradientBoostingClassifier, HistGradientBoostingRegressor,
+                              RandomForestRegressor)
+from sklearn.model_selection import GridSearchCV, KFold, train_test_split
 
 from composite_index import (CONFIG, SEED, TYPE_NAMES, design_matrix, main as run_part1)
 
@@ -91,6 +93,100 @@ def validate_safety_index(df, cfg=CONFIG):
     print(f"  Noise ceiling R2 = {ceiling:.2f}, "
           f"so the model captures {r2 / ceiling:.0%} of the learnable variance")
     return {"r2": r2, "rho": rho, "hit": hit, "ceiling": ceiling}
+
+
+def compare_models(df, cfg=CONFIG):
+    """
+    Table 2. Nine specifications on the same seven features, scored out-of-fold
+    with the same five folds. Slow, because of the tuned gradient boosting grid.
+
+    The negative binomial GLM, the Poisson random forest and the tuned gradient
+    boosting come from the original notebook. The squared-error random forest,
+    XGBoost, LightGBM, hurdle model and rank ensemble were not in the notebook,
+    so their settings here are defaults and may need to be matched to the run
+    that produced the paper's table.
+    """
+    import statsmodels.api as sm
+
+    X, y = design_matrix(df, cfg), df["EPDO_per_mile"]
+    hgb = lambda: HistGradientBoostingRegressor(loss="poisson", random_state=SEED)
+
+    def nb_glm(Xtr, ytr, Xte):                       # EPDO rounded to integer counts
+        fit = sm.GLM(np.round(ytr).astype(int),
+                     sm.add_constant(Xtr.astype(float), has_constant="add"),
+                     family=sm.families.NegativeBinomial(alpha=1.0)).fit()
+        return np.clip(fit.predict(sm.add_constant(Xte.astype(float),
+                                                   has_constant="add")), 0, None)
+
+    def rf_squared(Xtr, ytr, Xte):
+        return RandomForestRegressor(n_estimators=300, random_state=SEED,
+                                     n_jobs=-1).fit(Xtr, ytr).predict(Xte)
+
+    def rf_poisson(Xtr, ytr, Xte):
+        return RandomForestRegressor(n_estimators=300, criterion="poisson",
+                                     random_state=SEED, n_jobs=-1
+                                     ).fit(Xtr, np.maximum(ytr, 0)).predict(Xte)
+
+    def hgb_poisson(Xtr, ytr, Xte):
+        return hgb().fit(Xtr, ytr).predict(Xte)
+
+    def hgb_tuned(Xtr, ytr, Xte):                    # 3-fold inner grid search
+        grid = {"max_iter": [100, 300, 500], "learning_rate": [0.05, 0.1],
+                "max_leaf_nodes": [31, 63]}
+        search = GridSearchCV(hgb(), grid, cv=3, n_jobs=-1,
+                              scoring="neg_mean_poisson_deviance")
+        return search.fit(Xtr, ytr).predict(Xte)
+
+    def xgboost_tweedie(Xtr, ytr, Xte):
+        from xgboost import XGBRegressor
+        return XGBRegressor(objective="reg:tweedie", n_estimators=300, n_jobs=-1,
+                            random_state=SEED, verbosity=0).fit(Xtr, ytr).predict(Xte)
+
+    def lightgbm_tweedie(Xtr, ytr, Xte):
+        from lightgbm import LGBMRegressor
+        return LGBMRegressor(objective="tweedie", n_estimators=300, n_jobs=-1,
+                             random_state=SEED, verbose=-1).fit(Xtr, ytr).predict(Xte)
+
+    def hurdle(Xtr, ytr, Xte):                       # P(crash) times severity if a crash
+        occurs = HistGradientBoostingClassifier(random_state=SEED).fit(Xtr, ytr > 0)
+        positive = ytr > 0
+        severity = hgb().fit(Xtr[positive], ytr[positive])
+        return occurs.predict_proba(Xte)[:, 1] * severity.predict(Xte)
+
+    models = {"Negative binomial GLM (classical SPF)": nb_glm,
+              "Random forest, squared error": rf_squared,
+              "Random forest, Poisson criterion": rf_poisson,
+              "Gradient boosting, Poisson (production)": hgb_poisson,
+              "Gradient boosting, Poisson, tuned": hgb_tuned,
+              "XGBoost, Tweedie loss": xgboost_tweedie,
+              "LightGBM, Tweedie loss": lightgbm_tweedie,
+              "Hurdle (occurrence x severity)": hurdle}
+
+    folds = list(KFold(5, shuffle=True, random_state=SEED).split(X))
+    predictions, rows = {}, []
+    for name, fit_predict in models.items():
+        pred = np.full(len(y), np.nan)
+        try:
+            for train, test in folds:
+                pred[test] = fit_predict(X.iloc[train], y.iloc[train], X.iloc[test])
+        except ImportError as err:
+            print(f"  skipping {name}: {err}")
+            continue
+        predictions[name] = pred
+        r2, rho, hit = validation_metrics(pred, y)
+        rows.append({"Specification": name, "OOF R2": r2, "Spearman": rho, "Hit @ top 10%": hit})
+
+    # Rank ensemble of three diverse models: Poisson gradient boosting, Poisson
+    # random forest and the negative binomial GLM. R2 is not defined for ranks.
+    trio = ["Gradient boosting, Poisson (production)", "Random forest, Poisson criterion",
+            "Negative binomial GLM (classical SPF)"]
+    blend = np.mean([pd.Series(predictions[m]).rank() for m in trio], axis=0)
+    _, rho, hit = validation_metrics(blend, y)
+    rows.append({"Specification": "Rank ensemble of three", "OOF R2": np.nan,
+                 "Spearman": rho, "Hit @ top 10%": hit})
+
+    print("\nTable 2. Safety model comparison (5-fold out-of-fold)")
+    print(pd.DataFrame(rows).round(2).to_string(index=False))
 
 
 # =============================================================================
@@ -417,6 +513,8 @@ def main():
     ap.add_argument("--prepared", default=CONFIG["prepared_csv"],
                     help="output of composite_index.py")
     ap.add_argument("--no-figures", action="store_true")
+    ap.add_argument("--compare-models", action="store_true",
+                    help="also reproduce the Table 2 model comparison (slow)")
     args = ap.parse_args()
 
     if not os.path.exists(args.prepared):
@@ -427,6 +525,8 @@ def main():
     df = pd.read_csv(args.prepared, dtype={"_tract": str})
 
     validate_safety_index(df)
+    if args.compare_models:
+        compare_models(df)
     df, _ = mondrian_screening(df)
     profile_tiers(df)
     empirical_bayes_benchmark(df)
